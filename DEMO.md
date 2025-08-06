@@ -1,6 +1,6 @@
-# Demo Instructions
+# Demo Instructions - Enhanced AI Assistant with File System Tools
 
-## How to Demo the AI Assistant Extension
+## How to Demo the Enhanced AI Assistant Extension
 
 ### Prerequisites
 1. VS Code 1.74.0 or higher
@@ -11,7 +11,7 @@
 
 1. **Open the Extension in Development Mode:**
    ```bash
-   cd LangGraph-Multi-Agent-Part-1-Architecture-API-Setup
+   cd "LangGraph Multi-Agent – Part 2 Control Flow & Agent Collaboration"
    code .
    ```
 
@@ -27,7 +27,7 @@
 
 #### 1. Welcome Experience
 - Extension opens with welcome message
-- Shows all available features
+- Shows all available features including new file system tools
 - Clean, modern UI similar to Cursor IDE
 
 #### 2. API Key Configuration
@@ -35,7 +35,43 @@
 - Enter OpenAI API key
 - Key is securely stored
 
-#### 3. Basic Conversation
+#### 3. Enhanced File System Capabilities
+
+**Day 2 New Features Demo:**
+
+**File Reading Operations:**
+```
+"Read the package.json file"
+"Show me the contents of src/extension.ts"
+"Display the README.md file"
+```
+
+**Project Structure Exploration:**
+```
+"Show me the project structure"
+"List all files in the src directory"
+"What TypeScript files are in this project?"
+```
+
+**File Creation:**
+```
+"Create a new file called 'helpers.ts' in the src folder"
+"Make a new utility file with string functions"
+```
+
+**Smart File Search:**
+```
+"Search for 'vscode' in all files"
+"Find all function declarations in TypeScript files"
+```
+
+**Context-Aware Code Analysis:**
+```
+"Analyze the langGraphAgent.ts file and explain its architecture"
+"What design patterns are used in this codebase?"
+```
+
+#### 4. Basic Conversation (Still Works)
 Try these example prompts:
 
 **Code Explanation:**

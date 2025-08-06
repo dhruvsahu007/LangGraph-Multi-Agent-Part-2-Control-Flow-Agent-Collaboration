@@ -1,3 +1,5 @@
+import { FileSystemToolsManager, FileOperationResult, FileSystemTool } from './fileSystemTools';
+
 // Simplified Message classes to avoid external dependencies during development
 export class BaseMessage {
     content: string;
@@ -21,17 +23,38 @@ export class AIMessage extends BaseMessage {
     }
 }
 
+export class ToolMessage extends BaseMessage {
+    toolName: string;
+    toolResult: any;
+    
+    constructor(toolName: string, result: any) {
+        super(`Tool ${toolName} executed with result: ${JSON.stringify(result)}`);
+        this.toolName = toolName;
+        this.toolResult = result;
+    }
+    
+    _getType(): string {
+        return 'tool';
+    }
+}
+
 export interface ConversationState {
     messages: BaseMessage[];
     userInput: string;
     response: string;
     context: string;
+    needsToolCall: boolean;
+    requestedTool?: string;
+    toolParams?: any;
+    toolResult?: FileOperationResult;
+    projectContext?: string;
 }
 
 // Simple StateGraph implementation for our use case
 class SimpleStateGraph {
     private nodes: Map<string, (state: ConversationState) => Promise<Partial<ConversationState>>> = new Map();
     private edges: Map<string, string> = new Map();
+    private conditionalEdges: Map<string, (state: ConversationState) => string> = new Map();
     private entryPoint: string = '';
 
     addNode(name: string, fn: (state: ConversationState) => Promise<Partial<ConversationState>>) {
@@ -40,6 +63,10 @@ class SimpleStateGraph {
 
     addEdge(from: string, to: string) {
         this.edges.set(from, to);
+    }
+
+    addConditionalEdge(from: string, condition: (state: ConversationState) => string) {
+        this.conditionalEdges.set(from, condition);
     }
 
     setEntryPoint(node: string) {
@@ -51,12 +78,21 @@ class SimpleStateGraph {
         let currentNode = this.entryPoint;
 
         while (currentNode && currentNode !== 'END') {
+            console.log(`Executing node: ${currentNode}`);
+            
             const nodeFunction = this.nodes.get(currentNode);
             if (nodeFunction) {
                 const updates = await nodeFunction(currentState);
                 currentState = { ...currentState, ...updates };
             }
-            currentNode = this.edges.get(currentNode) || 'END';
+
+            // Check for conditional edges first
+            const conditionalEdge = this.conditionalEdges.get(currentNode);
+            if (conditionalEdge) {
+                currentNode = conditionalEdge(currentState);
+            } else {
+                currentNode = this.edges.get(currentNode) || 'END';
+            }
         }
 
         return currentState;
@@ -113,9 +149,11 @@ export class LangGraphAgent {
     private graph: SimpleStateGraph;
     private llm: SimpleChatOpenAI | null = null;
     private apiKey: string | undefined;
+    private fileSystemTools: FileSystemToolsManager;
 
     constructor() {
         this.graph = new SimpleStateGraph();
+        this.fileSystemTools = new FileSystemToolsManager();
         this.buildGraph();
     }
 
@@ -125,18 +163,27 @@ export class LangGraphAgent {
             openAIApiKey: apiKey,
             modelName: 'gpt-3.5-turbo',
             temperature: 0.7,
-            maxTokens: 1000,
+            maxTokens: 1500,
         });
     }
 
     private buildGraph() {
         // Add nodes
         this.graph.addNode('input_processor', this.processInput.bind(this));
+        this.graph.addNode('tool_classifier', this.classifyToolNeed.bind(this));
+        this.graph.addNode('tool_executor', this.executeTool.bind(this));
         this.graph.addNode('llm_processor', this.processWithLLM.bind(this));
         this.graph.addNode('response_formatter', this.formatResponse.bind(this));
 
-        // Add edges
-        this.graph.addEdge('input_processor', 'llm_processor');
+        // Set up the flow with conditional routing
+        this.graph.addEdge('input_processor', 'tool_classifier');
+        
+        // Add conditional edge from tool_classifier
+        this.graph.addConditionalEdge('tool_classifier', (state: ConversationState) => {
+            return state.needsToolCall ? 'tool_executor' : 'llm_processor';
+        });
+
+        this.graph.addEdge('tool_executor', 'llm_processor');
         this.graph.addEdge('llm_processor', 'response_formatter');
         this.graph.addEdge('response_formatter', 'END');
 
@@ -153,7 +200,105 @@ export class LangGraphAgent {
         return {
             messages: [...state.messages, userMessage],
             context: `User asked: ${state.userInput}`,
+            needsToolCall: false,
         };
+    }
+
+    private async classifyToolNeed(state: ConversationState): Promise<Partial<ConversationState>> {
+        console.log('Classifying tool need...');
+        
+        const input = state.userInput.toLowerCase();
+        
+        // File operation keywords
+        const fileOperationKeywords = [
+            'read file', 'open file', 'show file', 'display file', 'file content',
+            'create file', 'new file', 'write file', 'make file',
+            'list files', 'show files', 'directory', 'folder contents',
+            'update file', 'edit file', 'modify file', 'change file',
+            'search', 'find', 'grep', 'look for',
+            'project structure', 'file tree', 'workspace', 'overview'
+        ];
+
+        const needsTool = fileOperationKeywords.some(keyword => input.includes(keyword));
+        
+        if (needsTool) {
+            // Determine which tool to use
+            let toolName = '';
+            let toolParams: any = {};
+
+            if (input.includes('read') || input.includes('open') || input.includes('show') || input.includes('display')) {
+                toolName = 'readFile';
+                toolParams = this.extractFilePathFromInput(state.userInput);
+            } else if (input.includes('create') || input.includes('new') || input.includes('make')) {
+                toolName = 'createFile';
+                toolParams = this.extractCreateFileParams(state.userInput);
+            } else if (input.includes('list') || input.includes('directory') || input.includes('folder')) {
+                toolName = 'listFiles';
+                toolParams = this.extractListParams(state.userInput);
+            } else if (input.includes('update') || input.includes('edit') || input.includes('modify')) {
+                toolName = 'updateFile';
+                toolParams = this.extractUpdateParams(state.userInput);
+            } else if (input.includes('search') || input.includes('find') || input.includes('grep')) {
+                toolName = 'searchFiles';
+                toolParams = this.extractSearchParams(state.userInput);
+            } else if (input.includes('structure') || input.includes('tree') || input.includes('overview')) {
+                toolName = 'getProjectStructure';
+                toolParams = {};
+            }
+
+            return {
+                needsToolCall: true,
+                requestedTool: toolName,
+                toolParams: toolParams
+            };
+        }
+
+        return {
+            needsToolCall: false
+        };
+    }
+
+    private async executeTool(state: ConversationState): Promise<Partial<ConversationState>> {
+        console.log('Executing tool:', state.requestedTool);
+        
+        if (!state.requestedTool) {
+            return {
+                toolResult: {
+                    success: false,
+                    error: 'No tool requested'
+                }
+            };
+        }
+
+        const tool = this.fileSystemTools.getTool(state.requestedTool);
+        if (!tool) {
+            return {
+                toolResult: {
+                    success: false,
+                    error: `Tool not found: ${state.requestedTool}`
+                }
+            };
+        }
+
+        try {
+            const result = await tool.execute(...Object.values(state.toolParams || {}));
+            const toolMessage = new ToolMessage(state.requestedTool, result);
+
+            return {
+                toolResult: result,
+                messages: [...state.messages, toolMessage],
+                context: `${state.context}\nTool executed: ${state.requestedTool}`
+            };
+        } catch (error) {
+            const errorResult: FileOperationResult = {
+                success: false,
+                error: `Tool execution failed: ${error instanceof Error ? error.message : String(error)}`
+            };
+
+            return {
+                toolResult: errorResult
+            };
+        }
     }
 
     private async processWithLLM(state: ConversationState): Promise<Partial<ConversationState>> {
@@ -166,19 +311,37 @@ export class LangGraphAgent {
         }
 
         try {
-            // Create system prompt for code assistance
-            const systemPrompt = `You are an intelligent code assistant integrated into VS Code, similar to Cursor IDE's AI assistant. 
+            // Create enhanced system prompt with file system context
+            let systemPrompt = `You are an intelligent code assistant integrated into VS Code, similar to Cursor IDE's AI assistant. 
             You help developers with:
             - Code explanation and documentation
             - Bug fixing and debugging
             - Code refactoring suggestions
             - Writing new code snippets
-            - Answering programming questions
+            - File system operations (reading, creating, modifying files)
+            - Project structure analysis
+            - Code search and navigation
             
-            Always provide helpful, accurate, and concise responses. When showing code, use proper formatting with markdown code blocks.
-            
-            Context: ${state.context}
-            Previous conversation: ${state.messages.slice(-5).map(m => `${m._getType()}: ${m.content}`).join('\n')}`;
+            Always provide helpful, accurate, and concise responses. When showing code, use proper formatting with markdown code blocks.`;
+
+            // Add tool result context if available
+            if (state.toolResult) {
+                if (state.toolResult.success) {
+                    systemPrompt += `\n\nFile Operation Result:
+Tool: ${state.requestedTool}
+Success: ${state.toolResult.success}
+${state.toolResult.content ? `Content:\n${state.toolResult.content}` : ''}
+${state.toolResult.files ? `Files: ${state.toolResult.files.join(', ')}` : ''}
+${state.toolResult.metadata ? `Metadata: ${JSON.stringify(state.toolResult.metadata)}` : ''}`;
+                } else {
+                    systemPrompt += `\n\nFile Operation Error:
+Tool: ${state.requestedTool}
+Error: ${state.toolResult.error}`;
+                }
+            }
+
+            systemPrompt += `\n\nContext: ${state.context}
+Previous conversation: ${state.messages.slice(-5).map(m => `${m._getType()}: ${m.content}`).join('\n')}`;
 
             const messages = [
                 new HumanMessage(systemPrompt),
@@ -203,20 +366,131 @@ export class LangGraphAgent {
     private async formatResponse(state: ConversationState): Promise<Partial<ConversationState>> {
         console.log('Formatting response...');
         
-        // Format the response for better display
         let formattedResponse = state.response;
-        
-        // Add some basic formatting
-        if (formattedResponse.includes('```')) {
-            // Response contains code blocks, keep as is
-        } else if (formattedResponse.length > 500) {
-            // Long response, add some structure
-            formattedResponse = `${formattedResponse}\n\n---\n*Response generated by AI Assistant*`;
+
+        // Add file operation summary if tool was used
+        if (state.toolResult && state.requestedTool) {
+            if (state.toolResult.success) {
+                formattedResponse = `✅ **File Operation Successful**\n\n${formattedResponse}`;
+            } else {
+                formattedResponse = `❌ **File Operation Failed**: ${state.toolResult.error}\n\n${formattedResponse}`;
+            }
         }
 
         return {
             response: formattedResponse,
         };
+    }
+
+    // Parameter extraction methods
+    private extractFilePathFromInput(input: string): any {
+        // Simple extraction - look for quoted paths or common file patterns
+        const quotedPath = input.match(/["']([^"']+)["']/);
+        if (quotedPath) {
+            return { filePath: quotedPath[1] };
+        }
+
+        // Look for file extensions
+        const filePattern = input.match(/(\w+\.\w+)/);
+        if (filePattern) {
+            return { filePath: filePattern[1] };
+        }
+
+        // Default - ask user to specify
+        return { filePath: '' };
+    }
+
+    private extractCreateFileParams(input: string): any {
+        const params: any = {};
+        
+        // Extract file path
+        const quotedPath = input.match(/["']([^"']+)["']/);
+        if (quotedPath) {
+            params.filePath = quotedPath[1];
+        }
+        
+        // Extract content if provided
+        const contentMatch = input.match(/with content\s*["']([^"']+)["']/i);
+        if (contentMatch) {
+            params.content = contentMatch[1];
+        } else {
+            params.content = '// TODO: Add content\n';
+        }
+
+        return params;
+    }
+
+    private extractListParams(input: string): any {
+        const params: any = {};
+        
+        // Extract directory path
+        const quotedPath = input.match(/["']([^"']+)["']/);
+        if (quotedPath) {
+            params.directoryPath = quotedPath[1];
+        }
+
+        // Check for recursive flag
+        if (input.includes('recursive') || input.includes('all')) {
+            params.recursive = true;
+        }
+
+        // Extract file types
+        const extensionMatch = input.match(/\.(ts|js|py|md|json|txt|css|html)/g);
+        if (extensionMatch) {
+            params.fileTypes = extensionMatch;
+        }
+
+        return params;
+    }
+
+    private extractUpdateParams(input: string): any {
+        const params: any = {};
+        
+        // Extract file path
+        const quotedPath = input.match(/["']([^"']+)["']/);
+        if (quotedPath) {
+            params.filePath = quotedPath[1];
+        }
+
+        // Extract content
+        const contentMatch = input.match(/with\s*["']([^"']+)["']/i);
+        if (contentMatch) {
+            params.content = contentMatch[1];
+        }
+
+        // Determine mode
+        if (input.includes('append')) {
+            params.mode = 'append';
+        } else if (input.includes('prepend')) {
+            params.mode = 'prepend';
+        } else {
+            params.mode = 'replace';
+        }
+
+        return params;
+    }
+
+    private extractSearchParams(input: string): any {
+        const params: any = {};
+        
+        // Extract search term
+        const quotedTerm = input.match(/["']([^"']+)["']/);
+        if (quotedTerm) {
+            params.searchTerm = quotedTerm[1];
+        } else {
+            // Extract word after search/find
+            const termMatch = input.match(/(?:search|find|grep)\s+(\w+)/i);
+            if (termMatch) {
+                params.searchTerm = termMatch[1];
+            }
+        }
+
+        // Check for case sensitivity
+        if (input.includes('case sensitive')) {
+            params.caseSensitive = true;
+        }
+
+        return params;
     }
 
     public async processMessage(userInput: string, conversationHistory: BaseMessage[] = []): Promise<string> {
@@ -225,6 +499,7 @@ export class LangGraphAgent {
             userInput,
             response: '',
             context: '',
+            needsToolCall: false,
         };
 
         try {

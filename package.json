@@ -1,14 +1,22 @@
 {
-  "name": "ai-assistant-vscode",
-  "displayName": "AI Assistant - Cursor IDE Clone",
-  "description": "Intelligent VS Code extension with LangGraph agent orchestration",
-  "version": "0.0.1",
+  "name": "ai-assistant-vscode-enhanced",
+  "displayName": "AI Assistant - Cursor IDE Clone with File System Tools",
+  "description": "Enhanced VS Code extension with LangGraph agent orchestration and file system operations",
+  "version": "0.2.0",
   "publisher": "dhruvsahu007",
   "engines": {
     "vscode": "^1.74.0"
   },
   "categories": [
     "Other"
+  ],
+  "keywords": [
+    "ai",
+    "assistant",
+    "cursor",
+    "langgraph",
+    "filesystem",
+    "code-assistance"
   ],
   "activationEvents": [
     "onCommand:aiAssistant.openChat"
@@ -19,7 +27,8 @@
       {
         "command": "aiAssistant.openChat",
         "title": "Open AI Chat",
-        "category": "AI Assistant"
+        "category": "AI Assistant",
+        "icon": "$(comment-discussion)"
       }
     ],
     "keybindings": [
@@ -35,17 +44,55 @@
           "command": "aiAssistant.openChat",
           "title": "AI Assistant: Open Chat"
         }
+      ],
+      "editor/context": [
+        {
+          "command": "aiAssistant.openChat",
+          "title": "Ask AI Assistant",
+          "group": "navigation"
+        }
       ]
+    },
+    "configuration": {
+      "title": "AI Assistant",
+      "properties": {
+        "aiAssistant.openaiApiKey": {
+          "type": "string",
+          "default": "",
+          "description": "OpenAI API Key for the AI Assistant",
+          "scope": "application"
+        },
+        "aiAssistant.maxTokens": {
+          "type": "number",
+          "default": 1500,
+          "description": "Maximum tokens for AI responses",
+          "minimum": 100,
+          "maximum": 4000
+        },
+        "aiAssistant.temperature": {
+          "type": "number",
+          "default": 0.7,
+          "description": "Temperature for AI responses (0.0 - 1.0)",
+          "minimum": 0.0,
+          "maximum": 1.0
+        }
+      }
     }
   },
   "scripts": {
     "vscode:prepublish": "npm run compile",
     "compile": "tsc -p ./",
-    "watch": "tsc -watch -p ./"
+    "watch": "tsc -watch -p ./",
+    "pretest": "npm run compile && npm run lint",
+    "lint": "eslint src --ext ts",
+    "test": "node ./out/test/runTest.js"
   },
   "devDependencies": {
     "@types/vscode": "^1.74.0",
     "@types/node": "16.x",
+    "@typescript-eslint/eslint-plugin": "^5.45.0",
+    "@typescript-eslint/parser": "^5.45.0",
+    "eslint": "^8.28.0",
     "typescript": "^4.9.4"
   },
   "dependencies": {
